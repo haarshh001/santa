@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Santa AutoPlay — Multi-Account Control</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a26;
+      --panel-2: #1a2333;
+      --border: #253147;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #4f8cff;
+      --accent-hover: #3b78eb;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a855f7;
+      --radius: 12px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+    .container { max-width: 1280px; margin: 0 auto; padding: 20px; }
+    header {
+      display: flex; flex-wrap: wrap; gap: 14px; align-items: center;
+      justify-content: space-between; margin-bottom: 20px;
+      padding-bottom: 16px; border-bottom: 1px solid var(--border);
+    }
+    .brand h1 { font-size: 1.35rem; font-weight: 700; letter-spacing: -0.02em; }
+    .brand p { font-size: 0.82rem; color: var(--muted); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      background: var(--panel-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 14px; font-size: 0.84rem; font-weight: 600;
+      cursor: pointer; transition: 0.15s ease;
+    }
+    button:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-green { background: rgba(34,197,94,.14); border-color: rgba(34,197,94,.45); color: var(--green); }
+    .btn-green:hover { background: rgba(34,197,94,.24); }
+    .btn-red { background: rgba(239,68,68,.14); border-color: rgba(239,68,68,.45); color: var(--red); }
+    .btn-red:hover { background: rgba(239,68,68,.24); }
+    .btn-sm { padding: 5px 10px; font-size: 0.78rem; }
+
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin-bottom: 20px;
+    }
+    .stat-card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 14px 16px;
+    }
+    .stat-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-value { font-size: 1.5rem; font-weight: 700; margin-top: 4px; }
+
+    .layout { display: grid; grid-template-columns: 1.65fr 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+
+    .accounts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .card-title { font-weight: 700; font-size: 1rem; }
+    .card-sub { font-size: 0.8rem; color: var(--muted); font-family: var(--mono); }
+    .badge {
+      font-size: 0.72rem; font-weight: 700; padding: 3px 9px;
+      border-radius: 999px; text-transform: uppercase; letter-spacing: 0.03em;
+    }
+    .badge-running { background: rgba(34,197,94,.16); color: var(--green); border: 1px solid rgba(34,197,94,.35); }
+    .badge-cooling_down { background: rgba(245,158,11,.16); color: var(--amber); border: 1px solid rgba(245,158,11,.35); }
+    .badge-idle { background: rgba(79,140,255,.14); color: var(--accent); border: 1px solid rgba(79,140,255,.35); }
+    .badge-needs_login, .badge-error, .badge-stopped { background: rgba(239,68,68,.15); color: var(--red); border: 1px solid rgba(239,68,68,.35); }
+    .badge-stopping { background: rgba(168,85,247,.16); color: var(--purple); border: 1px solid rgba(168,85,247,.35); }
+
+    .kv-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+      background: var(--panel-2); border-radius: 8px; padding: 10px;
+    }
+    .kv-item span { display: block; font-size: 0.7rem; color: var(--muted); }
+    .kv-item strong { font-size: 0.9rem; }
+    .err-box {
+      font-size: 0.78rem; color: var(--red); background: rgba(239,68,68,.08);
+      border: 1px solid rgba(239,68,68,.25); border-radius: 8px; padding: 7px 10px;
+    }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .log-panel {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 14px; position: sticky; top: 16px;
+    }
+    .log-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .log-header h2 { font-size: 0.95rem; font-weight: 700; }
+    .log-box {
+      background: #070a10; border: 1px solid var(--border); border-radius: 8px;
+      height: 520px; overflow-y: auto; padding: 10px; font-family: var(--mono);
+      font-size: 0.75rem; line-height: 1.5;
+    }
+    .log-line { margin-bottom: 4px; word-break: break-word; }
+    .log-ts { color: #64748b; }
+    .log-lbl { color: var(--accent); font-weight: 600; }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,.68);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+      width: 100%; max-width: 560px; max-height: 92vh; overflow-y: auto;
+      padding: 20px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .section-title {
+      font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em;
+      color: var(--accent); font-weight: 700; margin-top: 2px;
+      padding-bottom: 4px; border-bottom: 1px solid var(--border);
+    }
+    .modal h3 { font-size: 1.08rem; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 0.78rem; color: var(--muted); font-weight: 600; }
+    .field input, .field select {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 9px 11px; font-size: 0.88rem; outline: none;
+    }
+    .field input:focus, .field select:focus { border-color: var(--accent); }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+    .empty-state {
+      background: var(--panel); border: 1px dashed var(--border); border-radius: var(--radius);
+      padding: 36px 20px; text-align: center; color: var(--muted);
+    }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; background: var(--panel-2);
+      border: 1px solid var(--accent); color: var(--text); padding: 10px 14px;
+      border-radius: 8px; font-size: 0.84rem; display: none; z-index: 100;
+    }
+    .toast.show { display: block; }
+  </style>
+</head>
+<body>
+  <div id="auth-gate" class="modal-backdrop">
+    <div class="modal">
+      <h3>Dashboard Locked</h3>
+      <p style="font-size:0.84rem;color:var(--muted)">Enter `ADMIN_PASSWORD` to access Santa AutoPlay.</p>
+      <div class="field">
+        <label>Password</label>
+        <input type="password" id="auth-password" placeholder="••••••••" />
+      </div>
+      <div id="auth-err" class="err-box" style="display:none"></div>
+      <div class="modal-actions">
+        <button class="btn-primary" onclick="submitAuth()">Unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="container" id="app-root" style="display:none">
+    <header>
+      <div class="brand">
+        <h1>Santa AutoPlay — Multi-Account</h1>
+        <p>Unified Natural &amp; Turbo Engine • Multi-Mode • Railway Ready</p>
+      </div>
+      <div class="toolbar">
+        <button class="btn-primary" onclick="openAddModal()">+ Add Account</button>
+        <button class="btn-green" onclick="startAll()">Start All</button>
+        <button class="btn-red" onclick="stopAll()">Stop All</button>
+        <button onclick="importLocal()">Import Local</button>
+        <button onclick="exportBackup()">Export JSON</button>
+        <button onclick="triggerImportFile()">Import JSON</button>
+        <input type="file" id="import-file" accept=".json" style="display:none" onchange="handleImportFile(event)" />
+      </div>
+    </header>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Accounts</div>
+        <div class="stat-value" id="st-total">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Active Workers</div>
+        <div class="stat-value" id="st-active" style="color:var(--green)">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Total Points Balance</div>
+        <div class="stat-value" id="st-balance">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Total Plays Done</div>
+        <div class="stat-value" id="st-plays">0</div>
+      </div>
+    </div>
+
+    <div class="layout">
+      <div>
+        <div id="accounts-container" class="accounts-grid"></div>
+      </div>
+      <div class="log-panel">
+        <div class="log-header">
+          <h2>Live Activity Log</h2>
+          <select id="log-filter" style="background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-size:0.78rem;">
+            <option value="all">All Accounts</option>
+          </select>
+        </div>
+        <div class="log-box" id="log-box"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Account Modal -->
+  <div id="account-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3 id="acc-modal-title">Add Account</h3>
+      <input type="hidden" id="acc-id" />
+      <div class="row-2">
+        <div class="field">
+          <label>Label</label>
+          <input id="acc-label" placeholder="e.g. Main Account" />
+        </div>
+        <div class="field">
+          <label>10-Digit Phone</label>
+          <input id="acc-phone" placeholder="9876543210" />
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label>Mode</label>
+          <select id="acc-mode" onchange="toggleCustomFields()">
+            <option value="safe">Natural / Safe (Random 100–300, 20–30s CD)</option>
+            <option value="balanced">Balanced (Random 280–680, 8–15s CD)</option>
+            <option value="turbo">Turbo / Max (Random 750–1150, 1–3s CD)</option>
+            <option value="custom">Custom</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Proxy URL (optional)</label>
+          <input id="acc-proxy" placeholder="http://user:pass@host:port" />
+        </div>
+      </div>
+
+      <div class="section-title">Score Range (Randomized Every Round)</div>
+      <div class="row-2" style="grid-template-columns:1fr 1fr 1fr;">
+        <div class="field">
+          <label>Min Score</label>
+          <input id="acc-custom-min" type="number" placeholder="Mode default (e.g. 100)" />
+        </div>
+        <div class="field">
+          <label>Max Score</label>
+          <input id="acc-custom-max" type="number" placeholder="Mode default (e.g. 300)" />
+        </div>
+        <div class="field">
+          <label>Fixed Target (blank = random)</label>
+          <input id="acc-custom-target" type="number" placeholder="Random in Min–Max" />
+        </div>
+      </div>
+
+      <div class="section-title">Pacing &amp; Rate Limits</div>
+      <div class="row-2">
+        <div class="field">
+          <label>Runs / Hour (blank = mode CD)</label>
+          <input id="acc-rph" type="number" step="1" min="1" placeholder="e.g. 40" />
+        </div>
+        <div class="field">
+          <label>Points / Hour (blank = unlimited)</label>
+          <input id="acc-pph" type="number" step="10" min="1" placeholder="e.g. 400" />
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label>Cooldown Min (s)</label>
+          <input id="acc-cd-min" type="number" step="0.5" placeholder="Mode default" />
+        </div>
+        <div class="field">
+          <label>Cooldown Max (s)</label>
+          <input id="acc-cd-max" type="number" step="0.5" placeholder="Mode default" />
+        </div>
+      </div>
+
+      <div class="section-title">Run &amp; Stop Limits</div>
+      <div class="row-2">
+        <div class="field">
+          <label>Max Runs (this session)</label>
+          <input id="acc-max-rounds" type="number" min="1" placeholder="Unlimited" />
+        </div>
+        <div class="field">
+          <label>Daily Plays Cap</label>
+          <input id="acc-daily-limit" type="number" min="1" placeholder="Unlimited" />
+        </div>
+      </div>
+      <div class="row-2" style="grid-template-columns:1fr 1fr 1fr;">
+        <div class="field">
+          <label>Target Balance</label>
+          <input id="acc-target-balance" type="number" placeholder="Optional" />
+        </div>
+        <div class="field">
+          <label>Target +Pts Gain</label>
+          <input id="acc-target-gain" type="number" placeholder="Optional" />
+        </div>
+        <div class="field">
+          <label>Max Time (mins)</label>
+          <input id="acc-max-mins" type="number" min="1" placeholder="Unlimited" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Existing Bearer Token (optional, skips OTP)</label>
+        <input id="acc-token" placeholder="Optional" />
+      </div>
+      <div class="modal-actions">
+        <button onclick="closeModal('account-modal')">Cancel</button>
+        <button class="btn-primary" onclick="saveAccount()">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- OTP Modal -->
+  <div id="otp-modal" class="modal-backdrop">
+    <div class="modal">
+      <h3>WhatsApp OTP Login</h3>
+      <input type="hidden" id="otp-acc-id" />
+      <div class="field">
+        <label>10-Digit WhatsApp Number</label>
+        <input id="otp-phone" placeholder="9876543210" />
+      </div>
+      <div>
+        <button class="btn-primary" id="btn-send-otp" onclick="sendOtp()">Send OTP</button>
+      </div>
+      <div class="field">
+        <label>4-Digit OTP</label>
+        <input id="otp-code" placeholder="1234" maxlength="6" />
+      </div>
+      <div id="otp-msg" style="font-size:0.82rem;color:var(--muted)"></div>
+      <div class="modal-actions">
+        <button onclick="closeModal('otp-modal')">Close</button>
+        <button class="btn-green" onclick="verifyOtp()">Verify &amp; Login</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let state = null;
+    let pollTimer = null;
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+      if (res.status === 401) {
+        document.getElementById('app-root').style.display = 'none';
+        document.getElementById('auth-gate').classList.add('open');
+        throw new Error('Authentication required');
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function checkAuth() {
+      const info = await fetch('/api/auth/status').then(r => r.json());
+      if (info.auth_required && !info.authenticated) {
+        document.getElementById('auth-gate').classList.add('open');
+      } else {
+        document.getElementById('auth-gate').classList.remove('open');
+        document.getElementById('app-root').style.display = 'block';
+        await refreshState();
+        if (!pollTimer) pollTimer = setInterval(refreshState, 2000);
+      }
+    }
+
+    async function submitAuth() {
+      const pw = document.getElementById('auth-password').value;
+      const err = document.getElementById('auth-err');
+      err.style.display = 'none';
+      try {
+        await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: pw }) });
+        await checkAuth();
+      } catch (e) {
+        err.textContent = e.message;
+        err.style.display = 'block';
+      }
+    }
+
+    async function refreshState() {
+      try {
+        state = await api('/api/state');
+        render();
+      } catch (e) {
+        // silent on poll
+      }
+    }
+
+    function fmtCountdown(nextTs, serverTime) {
+      if (!nextTs) return '';
+      const diff = Math.max(0, Math.ceil(nextTs - serverTime));
+      if (diff < 60) return `${diff}s`;
+      const m = Math.floor(diff / 60);
+      const s = diff % 60;
+      if (m < 60) return `${m}m ${s}s`;
+      const h = Math.floor(m / 60);
+      return `${h}h ${m % 60}m`;
+    }
+
+    function render() {
+      if (!state) return;
+      document.getElementById('st-total').textContent = state.total_accounts;
+      document.getElementById('st-active').textContent = state.active_count;
+      document.getElementById('st-balance').textContent = state.total_balance;
+      document.getElementById('st-plays').textContent = state.total_plays;
+
+      const filterEl = document.getElementById('log-filter');
+      const prevFilter = filterEl.value;
+      filterEl.innerHTML = '<option value="all">All Accounts</option>' +
+        state.accounts.map(a => `<option value="${a.id}">${esc(a.label)}</option>`).join('');
+      if ([...filterEl.options].some(o => o.value === prevFilter)) filterEl.value = prevFilter;
+
+      const box = document.getElementById('accounts-container');
+      if (!state.accounts.length) {
+        box.innerHTML = `<div class="empty-state">No accounts yet. Click <strong>+ Add Account</strong> or <strong>Import Local</strong> to get started.</div>`;
+      } else {
+        box.innerHTML = state.accounts.map(a => {
+          const st = a.runtime.status;
+          const isRunning = ['running', 'cooling_down', 'stopping'].includes(st);
+          const cd = fmtCountdown(a.runtime.next_action_at, state.server_time);
+          const statusLabel = cd ? `${st.replace('_', ' ')} (${cd})` : st.replace('_', ' ');
+          const modeName = (state.modes[a.mode] && state.modes[a.mode].name) || a.mode;
+          const limits = [];
+          if (a.max_rounds) limits.push(`${a.runtime.session_runs || 0}/${a.max_rounds} runs`);
+          if (a.runs_per_hour) limits.push(`${a.runs_per_hour}/hr`);
+          if (a.points_per_hour) limits.push(`${a.points_per_hour} pts/hr`);
+          if (a.daily_limit) limits.push(`cap ${a.daily_limit}/d`);
+          const limitLine = limits.length ? ` • ${limits.join(' · ')}` : '';
+          return `
+            <div class="card">
+              <div class="card-top">
+                <div>
+                  <div class="card-title">${esc(a.label)}</div>
+                  <div class="card-sub">${esc(a.phone || 'No phone')} • ${esc(modeName)}${esc(limitLine)}</div>
+                </div>
+                <span class="badge badge-${st}">${esc(statusLabel)}</span>
+              </div>
+              <div class="kv-grid">
+                <div class="kv-item"><span>Balance</span><strong>${a.stats.balance ?? '—'}</strong></div>
+                <div class="kv-item"><span>Plays</span><strong>${a.stats.plays_done}</strong></div>
+                <div class="kv-item"><span>Last Score</span><strong>${a.stats.last_score ?? '—'}</strong></div>
+                <div class="kv-item"><span>Best</span><strong>${a.stats.best_score ?? '—'}</strong></div>
+                <div class="kv-item"><span>Today</span><strong>${a.stats.plays_today ?? '—'}</strong></div>
+                <div class="kv-item"><span>Rate</span><strong>${a.runtime.points_per_hour_actual || 0} pts/h</strong></div>
+              </div>
+              ${a.runtime.last_error ? `<div class="err-box">${esc(a.runtime.last_error)}</div>` : ''}
+              <div class="card-actions">
+                ${isRunning
+                  ? `<button class="btn-red btn-sm" onclick="stopAcc('${a.id}')">Stop</button>`
+                  : `<button class="btn-green btn-sm" ${!a.has_token ? 'disabled' : ''} onclick="startAcc('${a.id}')">Start</button>`
+                }
+                <button class="btn-sm" onclick="openOtpModal('${a.id}')">${a.has_token ? 'Re-Login OTP' : 'Login OTP'}</button>
+                <button class="btn-sm" ${!a.has_token ? 'disabled' : ''} onclick="refreshAcc('${a.id}')">Sync</button>
+                <button class="btn-sm" onclick="openEditModal('${a.id}')">Edit</button>
+                <button class="btn-sm btn-red" onclick="deleteAcc('${a.id}')">Delete</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      const logBox = document.getElementById('log-box');
+      const f = filterEl.value;
+      const logs = state.logs.filter(l => f === 'all' || l.account_id === f);
+      const atBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
+      logBox.innerHTML = logs.map(l =>
+        `<div class="log-line"><span class="log-ts">[${esc(l.ts)}]</span> <span class="log-lbl">[${esc(l.label)}]</span> ${esc(l.message)}</div>`
+      ).join('');
+      if (atBottom) logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function toggleCustomFields() {
+      // Score range fields are visible for all modes
+    }
+
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+    function openAddModal() {
+      document.getElementById('acc-modal-title').textContent = 'Add Account';
+      document.getElementById('acc-id').value = '';
+      document.getElementById('acc-label').value = '';
+      document.getElementById('acc-phone').value = '';
+      document.getElementById('acc-mode').value = 'balanced';
+      document.getElementById('acc-max-rounds').value = '';
+      document.getElementById('acc-daily-limit').value = '';
+      document.getElementById('acc-custom-target').value = '';
+      document.getElementById('acc-custom-min').value = '';
+      document.getElementById('acc-custom-max').value = '';
+      document.getElementById('acc-target-balance').value = '';
+      document.getElementById('acc-target-gain').value = '';
+      document.getElementById('acc-max-mins').value = '';
+      document.getElementById('acc-rph').value = '';
+      document.getElementById('acc-pph').value = '';
+      document.getElementById('acc-cd-min').value = '';
+      document.getElementById('acc-cd-max').value = '';
+      document.getElementById('acc-proxy').value = '';
+      document.getElementById('acc-token').value = '';
+      toggleCustomFields();
+      document.getElementById('account-modal').classList.add('open');
+    }
+
+    function openEditModal(id) {
+      const a = state.accounts.find(x => x.id === id);
+      if (!a) return;
+      document.getElementById('acc-modal-title').textContent = 'Edit Account';
+      document.getElementById('acc-id').value = a.id;
+      document.getElementById('acc-label').value = a.label || '';
+      document.getElementById('acc-phone').value = a.phone || '';
+      document.getElementById('acc-mode').value = a.mode || 'balanced';
+      document.getElementById('acc-max-rounds').value = a.max_rounds ?? '';
+      document.getElementById('acc-daily-limit').value = a.daily_limit ?? '';
+      document.getElementById('acc-custom-target').value = a.custom_target ?? '';
+      document.getElementById('acc-custom-min').value = a.custom_min ?? '';
+      document.getElementById('acc-custom-max').value = a.custom_max ?? '';
+      document.getElementById('acc-target-balance').value = a.target_balance ?? '';
+      document.getElementById('acc-target-gain').value = a.target_points_gain ?? '';
+      document.getElementById('acc-max-mins').value = a.max_duration_mins ?? '';
+      document.getElementById('acc-rph').value = a.runs_per_hour ?? '';
+      document.getElementById('acc-pph').value = a.points_per_hour ?? '';
+      document.getElementById('acc-cd-min').value = a.cooldown_min ?? '';
+      document.getElementById('acc-cd-max').value = a.cooldown_max ?? '';
+      document.getElementById('acc-proxy').value = a.proxy || '';
+      document.getElementById('acc-token').value = '';
+      toggleCustomFields();
+      document.getElementById('account-modal').classList.add('open');
+    }
+
+    async function saveAccount() {
+      const id = document.getElementById('acc-id').value;
+      const numOrNull = elId => {
+        const v = document.getElementById(elId).value.trim();
+        return v === '' ? null : Number(v);
+      };
+      const body = {
+        label: document.getElementById('acc-label').value.trim() || null,
+        phone: document.getElementById('acc-phone').value.trim(),
+        mode: document.getElementById('acc-mode').value,
+        max_rounds: numOrNull('acc-max-rounds'),
+        daily_limit: numOrNull('acc-daily-limit'),
+        custom_target: numOrNull('acc-custom-target'),
+        custom_min: numOrNull('acc-custom-min'),
+        custom_max: numOrNull('acc-custom-max'),
+        target_balance: numOrNull('acc-target-balance'),
+        target_points_gain: numOrNull('acc-target-gain'),
+        max_duration_mins: numOrNull('acc-max-mins'),
+        runs_per_hour: numOrNull('acc-rph'),
+        points_per_hour: numOrNull('acc-pph'),
+        cooldown_min: numOrNull('acc-cd-min'),
+        cooldown_max: numOrNull('acc-cd-max'),
+        proxy: document.getElementById('acc-proxy').value.trim(),
+      };
+      const tok = document.getElementById('acc-token').value.trim();
+      if (tok) body.token = tok;
+      try {
+        if (id) {
+          await api(`/api/accounts/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
+          toast('Account updated');
+        } else {
+          await api('/api/accounts', { method: 'POST', body: JSON.stringify(body) });
+          toast('Account added');
+        }
+        closeModal('account-modal');
+        await refreshState();
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    function openOtpModal(id) {
+      const a = state.accounts.find(x => x.id === id);
+      if (!a) return;
+      document.getElementById('otp-acc-id').value = id;
+      document.getElementById('otp-phone').value = a.phone || '';
+      document.getElementById('otp-code').value = '';
+      document.getElementById('otp-msg').textContent = '';
+      document.getElementById('otp-modal').classList.add('open');
+    }
+
+    async function sendOtp() {
+      const id = document.getElementById('otp-acc-id').value;
+      const phone = document.getElementById('otp-phone').value.trim();
+      const msgEl = document.getElementById('otp-msg');
+      try {
+        await api(`/api/accounts/${id}/otp`, { method: 'POST', body: JSON.stringify({ phone }) });
+        msgEl.style.color = 'var(--green)';
+        msgEl.textContent = 'OTP sent on WhatsApp! Enter the 4-digit code below.';
+      } catch (e) {
+        msgEl.style.color = 'var(--red)';
+        msgEl.textContent = e.message;
+      }
+    }
+
+    async function verifyOtp() {
+      const id = document.getElementById('otp-acc-id').value;
+      const otp = document.getElementById('otp-code').value.trim();
+      const msgEl = document.getElementById('otp-msg');
+      try {
+        await api(`/api/accounts/${id}/verify`, { method: 'POST', body: JSON.stringify({ otp }) });
+        toast('Logged in!');
+        closeModal('otp-modal');
+        await refreshState();
+      } catch (e) {
+        msgEl.style.color = 'var(--red)';
+        msgEl.textContent = e.message;
+      }
+    }
+
+    async function startAcc(id) {
+      try { await api(`/api/accounts/${id}/start`, { method: 'POST' }); await refreshState(); }
+      catch (e) { toast(e.message); }
+    }
+    async function stopAcc(id) {
+      try { await api(`/api/accounts/${id}/stop`, { method: 'POST' }); await refreshState(); }
+      catch (e) { toast(e.message); }
+    }
+    async function refreshAcc(id) {
+      try { await api(`/api/accounts/${id}/refresh`, { method: 'POST' }); toast('Synced'); await refreshState(); }
+      catch (e) { toast(e.message); }
+    }
+    async function deleteAcc(id) {
+      if (!confirm('Delete this account?')) return;
+      try { await api(`/api/accounts/${id}`, { method: 'DELETE' }); toast('Deleted'); await refreshState(); }
+      catch (e) { toast(e.message); }
+    }
+    async function startAll() {
+      const r = await api('/api/accounts/start-all', { method: 'POST' });
+      toast(`Started ${r.started} account(s)`);
+      await refreshState();
+    }
+    async function stopAll() {
+      await api('/api/accounts/stop-all', { method: 'POST' });
+      toast('Stopping all workers');
+      await refreshState();
+    }
+    async function importLocal() {
+      const r = await api('/api/import-local', { method: 'POST' });
+      toast(`Imported ${r.imported} local account(s)`);
+      await refreshState();
+    }
+    function exportBackup() {
+      window.location.href = '/api/export';
+    }
+    function triggerImportFile() {
+      document.getElementById('import-file').click();
+    }
+    async function handleImportFile(ev) {
+      const file = ev.target.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const json = JSON.parse(text);
+        const accounts = Array.isArray(json) ? json : (json.accounts || []);
+        const r = await api('/api/import', { method: 'POST', body: JSON.stringify({ accounts }) });
+        toast(`Imported ${r.imported} account(s)`);
+        await refreshState();
+      } catch (e) {
+        toast('Import failed: ' + e.message);
+      } finally {
+        ev.target.value = '';
+      }
+    }
+
+    document.getElementById('log-filter').addEventListener('change', render);
+    checkAuth();
+  </script>
+</body>
+</html>
