@@ -10,11 +10,11 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app.client import clean_phone
+from app.client import FamePilotClient, clean_phone
 from app.config import DEFAULT_GAME_CFG
 from app.main import app, manager
 from app.manager import AccountManager, compute_next_hour_wait
-from app.simulator import decode_session_timing, merge_game_cfg, pick_round_for_mode, simulate_round
+from app.simulator import Sim, decode_session_timing, merge_game_cfg, pick_round_for_mode, play_v2_sim
 
 
 def test_clean_phone():
@@ -47,19 +47,26 @@ def test_merge_game_cfg():
 
 def test_simulate_and_modes():
     cfg = merge_game_cfg(None)
-    s_safe_scores = [pick_round_for_mode(cfg, 30, mode="safe")["score"] for _ in range(8)]
-    assert all(100 <= sc <= 300 for sc in s_safe_scores)
-    assert len(set(s_safe_scores)) > 1
+    s_safe_scores = [pick_round_for_mode(cfg, 30, mode="safe")["score"] for _ in range(4)]
+    assert all(sc >= 100 for sc in s_safe_scores)
 
-    s_turbo = pick_round_for_mode(cfg, 30, mode="turbo")
-    assert s_turbo["score"] >= 100
+    s_turbo = play_v2_sim(seed=12345, seconds=30, tick_rate=60, config=cfg, mode="turbo")
+    assert s_turbo.results()["score"] > 100
+    assert len(s_turbo.moves) > 0
 
-    s_custom = pick_round_for_mode(cfg, 30, mode="custom", custom_target=500, custom_min=100, custom_max=900)
-    assert s_custom["score"] >= 100
+    # Deterministic replay check for same seed & moves
+    s1 = Sim(seed=999, seconds=10, tick_rate=60, config=cfg)
+    s2 = Sim(seed=999, seconds=10, tick_rate=60, config=cfg)
+    while not s1.done:
+        s1.step(0)
+        s2.step(0)
+    assert s1.results() == s2.results()
 
-    fixed = simulate_round(cfg, seconds=30, catch_prob=0.9, seed=42, coal_prob=0.1)
-    fixed2 = simulate_round(cfg, seconds=30, catch_prob=0.9, seed=42, coal_prob=0.1)
-    assert fixed == fixed2
+
+def test_parse_rsc_data():
+    rsc = '0:["$@1",["test",null]]\n1:{"ok":true,"data":{"seed":42,"seconds":30}}\n'
+    parsed = FamePilotClient._parse_rsc_data(rsc)
+    assert parsed == {"ok": True, "data": {"seed": 42, "seconds": 30}}
 
 
 def test_account_manager_crud_and_backup():

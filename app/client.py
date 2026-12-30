@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from typing import Any
 
 import requests
 
-from .config import API_BASE, LOYALTY_DOMAIN, REQUEST_TIMEOUT, USER_AGENTS
+from .config import (
+    ACTION_PLAY,
+    ACTION_START,
+    API_BASE,
+    LOYALTY_DOMAIN,
+    REQUEST_TIMEOUT,
+    ROUTER_TREE,
+    SITE_BASE,
+    USER_AGENTS,
+)
 
 
 class ApiError(Exception):
@@ -187,9 +197,79 @@ class FamePilotClient:
         return data if isinstance(data, dict) else {}
 
     def start_game(self) -> dict[str, Any]:
-        data = self.request("games/santa-catch/start/", "POST", {})
-        return data if isinstance(data, dict) else {}
+        return self.start_game_v2()
 
     def play_game(self, payload: dict[str, Any]) -> dict[str, Any]:
-        data = self.request("games/santa-catch/play/", "POST", payload)
+        return self.play_game_v2(payload)
+
+    def _game_headers(self, action: str) -> dict[str, str]:
+        return {
+            "Host": LOYALTY_DOMAIN,
+            "next-action": action,
+            "next-router-state-tree": ROUTER_TREE,
+            "User-Agent": self.user_agent,
+            "Accept": "text/x-component",
+            "Content-Type": "text/plain;charset=UTF-8",
+            "Origin": SITE_BASE,
+            "Referer": f"{SITE_BASE}/play/game",
+            "X-Requested-With": "mark.via.gp",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+            "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
+            "Cookie": f"loyalty_device={self.device_id}; loyalty_token={self.token}",
+        }
+
+    @staticmethod
+    def _parse_rsc_data(text: str) -> dict[str, Any] | None:
+        for line in text.splitlines():
+            m = re.match(r"^\d+:(.*)$", line)
+            if not m:
+                continue
+            try:
+                obj = json.loads(m.group(1))
+                if isinstance(obj, dict) and "ok" in obj:
+                    return obj
+            except Exception:
+                pass
+        return None
+
+    def _v2_action(self, action: str, body_bytes: bytes, timeout: int = 25) -> dict[str, Any]:
+        try:
+            resp = requests.post(
+                f"{SITE_BASE}/play/game",
+                data=body_bytes,
+                headers=self._game_headers(action),
+                proxies=self.session.proxies or None,
+                timeout=timeout,
+            )
+        except requests.RequestException as exc:
+            raise ApiError("network", str(exc), 0)
+
+        obj = self._parse_rsc_data(resp.text)
+        if not obj:
+            raise ApiError(
+                f"http_{resp.status_code}",
+                f"Invalid RSC response (HTTP {resp.status_code}): {resp.text[:160]}",
+                resp.status_code,
+            )
+
+        if not obj.get("ok"):
+            code = str(obj.get("code") or f"http_{resp.status_code}")
+            msg = str(obj.get("message") or code)
+            ra = obj.get("retryAfter")
+            retry_after = float(ra) if ra is not None else None
+            status = 429 if ("hour" in msg.lower() or "limit" in msg.lower() or retry_after) else (resp.status_code or 400)
+            if "token" in code.lower() or "auth" in code.lower() or "expired" in msg.lower():
+                status = 401
+            raise ApiError(code, msg, status, retry_after=retry_after)
+
+        data = obj.get("data")
         return data if isinstance(data, dict) else {}
+
+    def start_game_v2(self) -> dict[str, Any]:
+        return self._v2_action(ACTION_START, b"[]", timeout=20)
+
+    def play_game_v2(self, payload: dict[str, Any]) -> dict[str, Any]:
+        body = json.dumps([payload], separators=(",", ":")).encode("utf-8")
+        return self._v2_action(ACTION_PLAY, body, timeout=30)

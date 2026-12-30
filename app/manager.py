@@ -16,7 +16,7 @@ from typing import Any
 
 from .client import ApiError, FamePilotClient, clean_phone
 from .config import DATA_DIR, MODES, PROJECT_ROOT, STATE_FILE, USER_AGENTS
-from .simulator import decode_session_timing, merge_game_cfg, pick_round_for_mode
+from .simulator import decode_session_timing, merge_game_cfg, play_v2_sim
 
 
 def _now_str() -> str:
@@ -150,6 +150,40 @@ class AccountWorker(threading.Thread):
                         self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
                         break
 
+                # Check exact hourly_limit from home/ if available
+                try:
+                    home = client.fetch_home()
+                    self.manager.update_home_stats(self.account_id, home)
+                    sc = home.get("santa_catch") or {}
+                    hl = sc.get("hourly_limit") or {}
+                    left_p = hl.get("plays_left")
+                    ra = int(hl.get("retry_after_seconds") or 0)
+                    resets_at = hl.get("resets_at")
+                    if hl.get("enabled") and (left_p == 0 or ra > 0):
+                        if ra <= 0 and resets_at:
+                            try:
+                                dt = datetime.datetime.fromisoformat(resets_at)
+                                ra = max(0, int((dt.astimezone(datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
+                            except Exception:
+                                pass
+                        if ra > 0:
+                            wait_hr = ra + rng.uniform(15.0, 90.0)
+                        else:
+                            wait_hr, _ = compute_next_hour_wait(rng)
+                        resume_dt = datetime.datetime.now() + datetime.timedelta(seconds=wait_hr)
+                        self.manager.log(
+                            self.account_id,
+                            f"Hourly limit (0/{hl.get('max', 10)} left). Idling until {resume_dt.strftime('%H:%M:%S')}",
+                        )
+                        self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + wait_hr)
+                        if self.stop_event.wait(wait_hr):
+                            break
+                        continue
+                except ApiError as exc:
+                    if exc.status in (401, 403) or exc.code == "token_invalid":
+                        self.manager.handle_token_expired(self.account_id, exc.message)
+                        break
+
                 session_rounds += 1
                 round_started_at = time.time()
                 self.manager.set_runtime(self.account_id, current_round=session_rounds, status="running")
@@ -167,8 +201,12 @@ class AccountWorker(threading.Thread):
                         break
 
                     msg_low = exc.message.lower()
-                    if exc.status == 429 and ("this hour" in msg_low or "next plays from" in msg_low):
-                        wait_err, resume_str = compute_next_hour_wait(rng)
+                    if exc.status == 429 and ("hour" in msg_low or "limit" in msg_low or "next plays from" in msg_low):
+                        if exc.retry_after and exc.retry_after > 0:
+                            wait_err = exc.retry_after + rng.uniform(15.0, 90.0)
+                            resume_str = (datetime.datetime.now() + datetime.timedelta(seconds=wait_err)).strftime("%H:%M:%S")
+                        else:
+                            wait_err, resume_str = compute_next_hour_wait(rng)
                         self.manager.log(
                             self.account_id,
                             f"Hourly limit hit. Idling until {resume_str} (~{int(wait_err // 60)}m {int(wait_err % 60)}s)",
@@ -181,30 +219,34 @@ class AccountWorker(threading.Thread):
                     continue
 
                 session_tok = start_data.get("session")
-                if not session_tok:
-                    self.manager.bump_error(self.account_id, "Start failed: missing session token")
+                seed_val = start_data.get("seed")
+                if not session_tok or seed_val is None:
+                    self.manager.bump_error(self.account_id, "Start failed: missing session or seed")
                     if self.stop_event.wait(3.0):
                         break
                     continue
 
-                seconds = int(start_data.get("seconds") or 30)
-                cfg = merge_game_cfg(start_data.get("config"))
-                st_ts, st_sec = decode_session_timing(session_tok)
-                real_sec = int(st_sec or seconds or 30)
+                seconds = float(start_data.get("seconds") or 30)
+                tick_rate = int(start_data.get("tick_rate") or 60)
+                gver = int(start_data.get("game_version") or 2)
+                cfg = start_data.get("config")
 
-                wait = max(real_sec + 1.0 + extra_wait, 0.0)
-                if st_ts is not None:
-                    wait = max(wait, (st_ts + real_sec + 1.5 + extra_wait) - time.time(), 0.0)
-
+                t_sim0 = time.monotonic()
                 mode = acc.get("mode", "balanced")
-                sim = pick_round_for_mode(
-                    cfg,
-                    seconds=real_sec,
+                sim_obj = play_v2_sim(
+                    seed=int(seed_val),
+                    seconds=seconds,
+                    tick_rate=tick_rate,
+                    config=cfg,
                     mode=mode,
                     custom_target=acc.get("custom_target"),
                     custom_min=acc.get("custom_min"),
                     custom_max=acc.get("custom_max"),
                 )
+                sim_res = sim_obj.results()
+                sim_elapsed = time.monotonic() - t_sim0
+
+                wait = max(0.8, (seconds + 2.0 + extra_wait) - sim_elapsed)
 
                 self.manager.set_runtime(
                     self.account_id,
@@ -213,20 +255,23 @@ class AccountWorker(threading.Thread):
                 )
                 self.manager.log(
                     self.account_id,
-                    f"Round #{session_rounds} playing ({real_sec}s, wait {wait:.1f}s, planned score {sim['score']})",
+                    f"Round #{session_rounds} playing ({seconds:.0f}s, wait {wait:.1f}s, sim={sim_res['score']}, moves={len(sim_obj.moves)})",
                 )
 
                 if self.stop_event.wait(wait):
                     break
 
-                payload = dict(sim)
-                payload["session"] = session_tok
-                payload["device_id"] = acc["device_id"]
+                payload = {
+                    **sim_res,
+                    "session": session_tok,
+                    "game_version": gver,
+                    "trace": {"v": 1, "moves": sim_obj.moves},
+                }
 
                 try:
                     play_res = client.play_game(payload)
                     pts = play_res.get("points") if isinstance(play_res, dict) else None
-                    final_score = play_res.get("score", sim["score"]) if isinstance(play_res, dict) else sim["score"]
+                    final_score = play_res.get("score", sim_res["score"]) if isinstance(play_res, dict) else sim_res["score"]
                     self.manager.record_play_success(self.account_id, float(final_score), float(pts or 0))
                     pts_msg = f" | +{pts} pts" if pts is not None else ""
                     self.manager.log(

@@ -7,8 +7,17 @@ from pathlib import Path
 from typing import Any
 
 API_BASE = "https://api.famepilot.com/loyalty/public/"
+SITE_BASE = "https://rewards.naturalicecreams.in"
 LOYALTY_DOMAIN = "rewards.naturalicecreams.in"
 REQUEST_TIMEOUT = 20
+
+ACTION_START = "00fedc5343ae67308eccb67274cdb3581025906338"
+ACTION_PLAY = "40c446939f8f8f7f1b839e861e9d4af703a1af6bb9"
+ROUTER_TREE = (
+    "%5B%22%22%2C%7B%22children%22%3A%5B%22(app)%22%2C%7B%22children%22%3A%5B%22play%22%2C"
+    "%7B%22children%22%3A%5B%22game%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%2Cnull%2Cnull%2C162%5D%7D"
+    "%2Cnull%2Cnull%2C98%5D%7D%2Cnull%2Cnull%2C98%5D%7D%2Cnull%2Cnull%2C66%5D%7D%2Cnull%2Cnull%2C18%5D"
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("DATA_DIR", str(PROJECT_ROOT / "data")))
