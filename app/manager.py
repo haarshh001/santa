@@ -111,232 +111,239 @@ class AccountWorker(threading.Thread):
 
         try:
             while not self.stop_event.is_set():
-                acc = self.manager.get_account_raw(self.account_id)
-                if not acc:
-                    break
+                try:
+                    acc = self.manager.get_account_raw(self.account_id)
+                    if not acc:
+                        break
 
-                max_rounds = acc.get("max_rounds")
-                if max_rounds is not None and max_rounds > 0 and session_rounds >= max_rounds:
-                    self.manager.log(self.account_id, f"Reached max runs ({max_rounds}), stopping.")
-                    self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
-                    break
-
-                daily_limit = acc.get("daily_limit")
-                plays_today = acc["stats"].get("plays_today")
-                if daily_limit is not None and daily_limit > 0 and plays_today is not None and int(plays_today) >= int(daily_limit):
-                    self.manager.log(self.account_id, f"Reached daily limit ({plays_today}/{daily_limit}), stopping.")
-                    self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
-                    break
-
-                target_bal = acc.get("target_balance")
-                cur_bal = acc["stats"].get("balance")
-                if target_bal is not None and cur_bal is not None and float(cur_bal) >= float(target_bal):
-                    self.manager.log(self.account_id, f"Reached target balance ({cur_bal} >= {target_bal}), stopping.")
-                    self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
-                    break
-
-                target_gain = acc.get("target_points_gain")
-                sess_pts = float(acc["runtime"].get("session_points") or 0.0)
-                if target_gain is not None and target_gain > 0 and sess_pts >= float(target_gain):
-                    self.manager.log(self.account_id, f"Reached session points goal (+{sess_pts} >= +{target_gain}), stopping.")
-                    self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
-                    break
-
-                max_mins = acc.get("max_duration_mins")
-                started_at = acc["runtime"].get("started_at")
-                if max_mins is not None and max_mins > 0 and started_at is not None:
-                    if (time.time() - float(started_at)) >= float(max_mins) * 60.0:
-                        self.manager.log(self.account_id, f"Reached max duration ({max_mins}m), stopping.")
+                    max_rounds = acc.get("max_rounds")
+                    if max_rounds is not None and max_rounds > 0 and session_rounds >= max_rounds:
+                        self.manager.log(self.account_id, f"Reached max runs ({max_rounds}), stopping.")
                         self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
                         break
 
-                # Check exact hourly_limit from home/ if available
-                try:
-                    home = client.fetch_home()
-                    self.manager.update_home_stats(self.account_id, home)
-                    sc = home.get("santa_catch") or {}
-                    hl = sc.get("hourly_limit") or {}
-                    left_p = hl.get("plays_left")
-                    ra = int(hl.get("retry_after_seconds") or 0)
-                    resets_at = hl.get("resets_at")
-                    if hl.get("enabled") and (left_p == 0 or ra > 0):
-                        if ra <= 0 and resets_at:
-                            try:
-                                dt = datetime.datetime.fromisoformat(resets_at)
-                                ra = max(0, int((dt.astimezone(datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
-                            except Exception:
-                                pass
-                        if ra > 0:
-                            wait_hr = ra + rng.uniform(15.0, 90.0)
-                        else:
-                            wait_hr, _ = compute_next_hour_wait(rng)
-                        resume_dt = datetime.datetime.now() + datetime.timedelta(seconds=wait_hr)
-                        self.manager.log(
-                            self.account_id,
-                            f"Hourly limit (0/{hl.get('max', 10)} left). Idling until {resume_dt.strftime('%H:%M:%S')}",
-                        )
-                        self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + wait_hr)
-                        if self.stop_event.wait(wait_hr):
-                            break
-                        continue
-                except ApiError as exc:
-                    if exc.status in (401, 403) or exc.code == "token_invalid":
-                        self.manager.handle_token_expired(self.account_id, exc.message)
+                    daily_limit = acc.get("daily_limit")
+                    plays_today = acc["stats"].get("plays_today")
+                    if daily_limit is not None and daily_limit > 0 and plays_today is not None and int(plays_today) >= int(daily_limit):
+                        self.manager.log(self.account_id, f"Reached daily limit ({plays_today}/{daily_limit}), stopping.")
+                        self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
                         break
 
-                session_rounds += 1
-                round_started_at = time.time()
-                self.manager.set_runtime(self.account_id, current_round=session_rounds, status="running")
-
-                try:
-                    start_data = client.start_game()
-                except ApiError as exc:
-                    session_rounds = max(0, session_rounds - 1)
-                    self.manager.bump_error(self.account_id, f"Start failed: [{exc.code}] {exc.message}")
-                    if exc.status in (401, 403) or exc.code == "token_invalid":
-                        self.manager.handle_token_expired(self.account_id, exc.message)
-                        break
-                    if exc.code in ("already_played", "draw_closed", "no_open_draw"):
-                        self.manager.set_runtime(self.account_id, status="stopped", last_error=exc.message, next_action_at=None)
+                    target_bal = acc.get("target_balance")
+                    cur_bal = acc["stats"].get("balance")
+                    if target_bal is not None and cur_bal is not None and float(cur_bal) >= float(target_bal):
+                        self.manager.log(self.account_id, f"Reached target balance ({cur_bal} >= {target_bal}), stopping.")
+                        self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
                         break
 
-                    msg_low = exc.message.lower()
-                    if exc.status == 429 and ("hour" in msg_low or "limit" in msg_low or "next plays from" in msg_low):
-                        if exc.retry_after and exc.retry_after > 0:
-                            wait_err = exc.retry_after + rng.uniform(15.0, 90.0)
-                            resume_str = (datetime.datetime.now() + datetime.timedelta(seconds=wait_err)).strftime("%H:%M:%S")
-                        else:
-                            wait_err, resume_str = compute_next_hour_wait(rng)
-                        self.manager.log(
-                            self.account_id,
-                            f"Hourly limit hit. Idling until {resume_str} (~{int(wait_err // 60)}m {int(wait_err % 60)}s)",
-                        )
-                    else:
-                        wait_err = (exc.retry_after + 2.0) if (exc.status == 429 and exc.retry_after) else (60.0 if exc.status == 429 else 5.0)
-                    self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + wait_err)
-                    if self.stop_event.wait(wait_err):
-                        break
-                    continue
-
-                session_tok = start_data.get("session")
-                seed_val = start_data.get("seed")
-                if not session_tok or seed_val is None:
-                    self.manager.bump_error(self.account_id, "Start failed: missing session or seed")
-                    if self.stop_event.wait(3.0):
-                        break
-                    continue
-
-                seconds = float(start_data.get("seconds") or 30)
-                tick_rate = int(start_data.get("tick_rate") or 60)
-                gver = int(start_data.get("game_version") or 2)
-                cfg = start_data.get("config")
-
-                t_sim0 = time.monotonic()
-                mode = acc.get("mode", "balanced")
-                sim_obj = play_v2_sim(
-                    seed=int(seed_val),
-                    seconds=seconds,
-                    tick_rate=tick_rate,
-                    config=cfg,
-                    mode=mode,
-                    custom_target=acc.get("custom_target"),
-                    custom_min=acc.get("custom_min"),
-                    custom_max=acc.get("custom_max"),
-                )
-                sim_res = sim_obj.results()
-                sim_elapsed = time.monotonic() - t_sim0
-
-                wait = max(0.8, (seconds + 2.0 + extra_wait) - sim_elapsed)
-
-                self.manager.set_runtime(
-                    self.account_id,
-                    status="running",
-                    next_action_at=time.time() + wait,
-                )
-                self.manager.log(
-                    self.account_id,
-                    f"Round #{session_rounds} playing ({seconds:.0f}s, wait {wait:.1f}s, sim={sim_res['score']}, moves={len(sim_obj.moves)})",
-                )
-
-                if self.stop_event.wait(wait):
-                    break
-
-                payload = {
-                    **sim_res,
-                    "session": session_tok,
-                    "game_version": gver,
-                    "trace": {"v": 1, "moves": sim_obj.moves},
-                }
-
-                try:
-                    play_res = client.play_game(payload)
-                    pts = play_res.get("points") if isinstance(play_res, dict) else None
-                    final_score = play_res.get("score", sim_res["score"]) if isinstance(play_res, dict) else sim_res["score"]
-                    self.manager.record_play_success(self.account_id, float(final_score), float(pts or 0))
-                    pts_msg = f" | +{pts} pts" if pts is not None else ""
-                    self.manager.log(
-                        self.account_id,
-                        f"Round #{session_rounds} OK | score={final_score}{pts_msg}",
-                    )
-                    if session_rounds % 5 == 0:
-                        try:
-                            home = client.fetch_home()
-                            self.manager.update_home_stats(self.account_id, home)
-                        except ApiError:
-                            pass
-                except ApiError as exc:
-                    self.manager.bump_error(self.account_id, f"Play failed: [{exc.code}] {exc.message}")
-                    if exc.status in (401, 403) or exc.code == "token_invalid":
-                        self.manager.handle_token_expired(self.account_id, exc.message)
-                        break
-                    if exc.code == "too_fast":
-                        extra_wait += 5.0
-                        self.manager.log(self.account_id, f"Adjusted extra_wait to +{extra_wait:.1f}s")
-                    if exc.code in ("already_played", "draw_closed", "no_open_draw"):
-                        self.manager.set_runtime(self.account_id, status="stopped", last_error=exc.message, next_action_at=None)
-                        break
-                    if exc.status == 429:
-                        wait_429 = (exc.retry_after + 2.0) if exc.retry_after else 60.0
-                        self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + wait_429)
-                        if self.stop_event.wait(wait_429):
-                            break
-                        continue
-
-                # Cooldown between rounds (respecting runs_per_hour, points_per_hour, and mode/custom bounds)
-                acc = self.manager.get_account_raw(self.account_id)
-                if not acc:
-                    break
-                preset = MODES.get(acc.get("mode", "balanced"), MODES["balanced"])
-                cd_min = float(acc["cooldown_min"]) if acc.get("cooldown_min") is not None else float(preset["cooldown_min"])
-                cd_max = float(acc["cooldown_max"]) if acc.get("cooldown_max") is not None else float(preset["cooldown_max"])
-                if cd_max < cd_min:
-                    cd_max = cd_min
-                cooldown = rng.uniform(cd_min, cd_max)
-
-                round_elapsed = max(0.0, time.time() - round_started_at)
-                rph = acc.get("runs_per_hour")
-                if rph is not None and float(rph) > 0:
-                    target_cycle = 3600.0 / float(rph)
-                    needed_cd = max(0.0, target_cycle - round_elapsed) * rng.uniform(0.92, 1.08)
-                    cooldown = max(cooldown, needed_cd)
-
-                pph = acc.get("points_per_hour")
-                if pph is not None and float(pph) > 0:
+                    target_gain = acc.get("target_points_gain")
                     sess_pts = float(acc["runtime"].get("session_points") or 0.0)
-                    sess_runs = max(1, int(acc["runtime"].get("session_runs") or 1))
-                    avg_pts = sess_pts / sess_runs if sess_pts > 0 else 10.0
-                    target_cycle = (avg_pts * 3600.0) / float(pph)
-                    needed_cd = max(0.0, target_cycle - round_elapsed) * rng.uniform(0.92, 1.08)
-                    cooldown = max(cooldown, needed_cd)
+                    if target_gain is not None and target_gain > 0 and sess_pts >= float(target_gain):
+                        self.manager.log(self.account_id, f"Reached session points goal (+{sess_pts} >= +{target_gain}), stopping.")
+                        self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
+                        break
 
-                if cooldown > 0.2:
+                    max_mins = acc.get("max_duration_mins")
+                    started_at = acc["runtime"].get("started_at")
+                    if max_mins is not None and max_mins > 0 and started_at is not None:
+                        if (time.time() - float(started_at)) >= float(max_mins) * 60.0:
+                            self.manager.log(self.account_id, f"Reached max duration ({max_mins}m), stopping.")
+                            self.manager.set_runtime(self.account_id, status="idle", next_action_at=None)
+                            break
+
+                    # Check exact hourly_limit from home/ if available
+                    try:
+                        home = client.fetch_home()
+                        self.manager.update_home_stats(self.account_id, home)
+                        sc = home.get("santa_catch") or {}
+                        hl = sc.get("hourly_limit") or {}
+                        left_p = hl.get("plays_left")
+                        ra = int(hl.get("retry_after_seconds") or 0)
+                        resets_at = hl.get("resets_at")
+                        if hl.get("enabled") and (left_p == 0 or ra > 0):
+                            if ra <= 0 and resets_at:
+                                try:
+                                    dt = datetime.datetime.fromisoformat(resets_at)
+                                    ra = max(0, int((dt.astimezone(datetime.timezone.utc) - datetime.datetime.now(datetime.timezone.utc)).total_seconds()))
+                                except Exception:
+                                    pass
+                            if ra > 0:
+                                wait_hr = ra + rng.uniform(15.0, 90.0)
+                            else:
+                                wait_hr, _ = compute_next_hour_wait(rng)
+                            resume_dt = datetime.datetime.now() + datetime.timedelta(seconds=wait_hr)
+                            self.manager.log(
+                                self.account_id,
+                                f"Hourly limit (0/{hl.get('max', 10)} left). Idling until {resume_dt.strftime('%H:%M:%S')}",
+                            )
+                            self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + wait_hr)
+                            if self.stop_event.wait(wait_hr):
+                                break
+                            continue
+                    except ApiError as exc:
+                        if exc.status in (401, 403) or exc.code == "token_invalid":
+                            self.manager.handle_token_expired(self.account_id, exc.message)
+                            break
+
+                    session_rounds += 1
+                    round_started_at = time.time()
+                    self.manager.set_runtime(self.account_id, current_round=session_rounds, status="running")
+
+                    try:
+                        start_data = client.start_game()
+                    except ApiError as exc:
+                        session_rounds = max(0, session_rounds - 1)
+                        self.manager.bump_error(self.account_id, f"Start failed: [{exc.code}] {exc.message}")
+                        if exc.status in (401, 403) or exc.code == "token_invalid":
+                            self.manager.handle_token_expired(self.account_id, exc.message)
+                            break
+                        if exc.code in ("already_played", "draw_closed", "no_open_draw"):
+                            self.manager.set_runtime(self.account_id, status="stopped", last_error=exc.message, next_action_at=None)
+                            break
+
+                        msg_low = exc.message.lower()
+                        if exc.status == 429 and ("hour" in msg_low or "limit" in msg_low or "next plays from" in msg_low):
+                            if exc.retry_after and exc.retry_after > 0:
+                                wait_err = exc.retry_after + rng.uniform(15.0, 90.0)
+                                resume_str = (datetime.datetime.now() + datetime.timedelta(seconds=wait_err)).strftime("%H:%M:%S")
+                            else:
+                                wait_err, resume_str = compute_next_hour_wait(rng)
+                            self.manager.log(
+                                self.account_id,
+                                f"Hourly limit hit. Idling until {resume_str} (~{int(wait_err // 60)}m {int(wait_err % 60)}s)",
+                            )
+                        else:
+                            wait_err = (exc.retry_after + 2.0) if (exc.status == 429 and exc.retry_after) else (60.0 if exc.status == 429 else 5.0)
+                        self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + wait_err)
+                        if self.stop_event.wait(wait_err):
+                            break
+                        continue
+
+                    session_tok = start_data.get("session")
+                    seed_val = start_data.get("seed")
+                    if not session_tok or seed_val is None:
+                        self.manager.bump_error(self.account_id, "Start failed: missing session or seed")
+                        if self.stop_event.wait(3.0):
+                            break
+                        continue
+
+                    seconds = float(start_data.get("seconds") or 30)
+                    tick_rate = int(start_data.get("tick_rate") or 60)
+                    gver = int(start_data.get("game_version") or 2)
+                    cfg = start_data.get("config")
+
+                    t_sim0 = time.monotonic()
+                    mode = acc.get("mode", "balanced")
+                    sim_obj = play_v2_sim(
+                        seed=int(seed_val),
+                        seconds=seconds,
+                        tick_rate=tick_rate,
+                        config=cfg,
+                        mode=mode,
+                        custom_target=acc.get("custom_target"),
+                        custom_min=acc.get("custom_min"),
+                        custom_max=acc.get("custom_max"),
+                    )
+                    sim_res = sim_obj.results()
+                    sim_elapsed = time.monotonic() - t_sim0
+
+                    wait = max(0.8, (seconds + 2.0 + extra_wait) - sim_elapsed)
+
                     self.manager.set_runtime(
                         self.account_id,
-                        status="cooling_down",
-                        next_action_at=time.time() + cooldown,
+                        status="running",
+                        next_action_at=time.time() + wait,
                     )
-                    self.manager.log(self.account_id, f"Cooldown {cooldown:.1f}s...")
-                    if self.stop_event.wait(cooldown):
+                    self.manager.log(
+                        self.account_id,
+                        f"Round #{session_rounds} playing ({seconds:.0f}s, wait {wait:.1f}s, sim={sim_res['score']}, moves={len(sim_obj.moves)})",
+                    )
+
+                    if self.stop_event.wait(wait):
+                        break
+
+                    payload = {
+                        **sim_res,
+                        "session": session_tok,
+                        "game_version": gver,
+                        "trace": {"v": 1, "moves": sim_obj.moves},
+                    }
+
+                    try:
+                        play_res = client.play_game(payload)
+                        pts = play_res.get("points") if isinstance(play_res, dict) else None
+                        raw_score = play_res.get("score") if isinstance(play_res, dict) else None
+                        final_score = float(raw_score if raw_score is not None else sim_res["score"])
+                        self.manager.record_play_success(self.account_id, final_score, float(pts or 0))
+                        pts_msg = f" | +{pts} pts" if pts is not None else ""
+                        self.manager.log(
+                            self.account_id,
+                            f"Round #{session_rounds} OK | score={final_score}{pts_msg}",
+                        )
+                        if session_rounds % 5 == 0:
+                            try:
+                                home = client.fetch_home()
+                                self.manager.update_home_stats(self.account_id, home)
+                            except ApiError:
+                                pass
+                    except ApiError as exc:
+                        self.manager.bump_error(self.account_id, f"Play failed: [{exc.code}] {exc.message}")
+                        if exc.status in (401, 403) or exc.code == "token_invalid":
+                            self.manager.handle_token_expired(self.account_id, exc.message)
+                            break
+                        if exc.code == "too_fast":
+                            extra_wait += 5.0
+                            self.manager.log(self.account_id, f"Adjusted extra_wait to +{extra_wait:.1f}s")
+                        if exc.code in ("already_played", "draw_closed", "no_open_draw"):
+                            self.manager.set_runtime(self.account_id, status="stopped", last_error=exc.message, next_action_at=None)
+                            break
+                        if exc.status == 429:
+                            wait_429 = (exc.retry_after + 2.0) if exc.retry_after else 60.0
+                            self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + wait_429)
+                            if self.stop_event.wait(wait_429):
+                                break
+                            continue
+
+                    # Cooldown between rounds (respecting runs_per_hour, points_per_hour, and mode/custom bounds)
+                    acc = self.manager.get_account_raw(self.account_id)
+                    if not acc:
+                        break
+                    preset = MODES.get(acc.get("mode", "balanced"), MODES["balanced"])
+                    cd_min = float(acc["cooldown_min"]) if acc.get("cooldown_min") is not None else float(preset["cooldown_min"])
+                    cd_max = float(acc["cooldown_max"]) if acc.get("cooldown_max") is not None else float(preset["cooldown_max"])
+                    if cd_max < cd_min:
+                        cd_max = cd_min
+                    cooldown = rng.uniform(cd_min, cd_max)
+
+                    round_elapsed = max(0.0, time.time() - round_started_at)
+                    rph = acc.get("runs_per_hour")
+                    if rph is not None and float(rph) > 0:
+                        target_cycle = 3600.0 / float(rph)
+                        needed_cd = max(0.0, target_cycle - round_elapsed) * rng.uniform(0.92, 1.08)
+                        cooldown = max(cooldown, needed_cd)
+
+                    pph = acc.get("points_per_hour")
+                    if pph is not None and float(pph) > 0:
+                        sess_pts = float(acc["runtime"].get("session_points") or 0.0)
+                        sess_runs = max(1, int(acc["runtime"].get("session_runs") or 1))
+                        avg_pts = sess_pts / sess_runs if sess_pts > 0 else 10.0
+                        target_cycle = (avg_pts * 3600.0) / float(pph)
+                        needed_cd = max(0.0, target_cycle - round_elapsed) * rng.uniform(0.92, 1.08)
+                        cooldown = max(cooldown, needed_cd)
+
+                    if cooldown > 0.2:
+                        self.manager.set_runtime(
+                            self.account_id,
+                            status="cooling_down",
+                            next_action_at=time.time() + cooldown,
+                        )
+                        self.manager.log(self.account_id, f"Cooldown {cooldown:.1f}s...")
+                        if self.stop_event.wait(cooldown):
+                            break
+                except Exception as exc:
+                    self.manager.bump_error(self.account_id, f"Unexpected worker error: {exc!r}")
+                    self.manager.set_runtime(self.account_id, status="cooling_down", next_action_at=time.time() + 10.0)
+                    if self.stop_event.wait(10.0):
                         break
         finally:
             cur = self.manager.get_account_raw(self.account_id)
